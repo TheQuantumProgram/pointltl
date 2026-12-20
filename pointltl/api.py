@@ -87,7 +87,7 @@ def _scope(qc, spec, chosen):
     if a > b:
         raise ValueError("Scope endpoints are reversed")
     for atom in spec.atoms():
-        if any(i >= qc.num_clbits for i, _ in atom.when):
+        if any(i >= qc.num_clbits for pattern in atom.when_any for i, _ in pattern):
             raise ValueError(f"Unknown classical bit in {atom.name!r}")
         if any(i >= qc.num_qubits for i in atom.qubits):
             raise ValueError(f"Unknown qubit in {atom.name!r}")
@@ -132,7 +132,8 @@ def _probability(atom, blocks):
     effect = None if atom.effect is None else Operator(np.asarray(atom.effect))
     total = 0.0
     for bits, rho in blocks.items():
-        if all((bits >> i) & 1 == value for i, value in atom.when):
+        if any(all((bits >> i) & 1 == value for i, value in pattern)
+               for pattern in atom.when_any):
             if effect is None:
                 total += rho.trace().real
             else:

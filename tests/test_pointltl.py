@@ -1,4 +1,4 @@
-"""Public API, finite scopes and the five-qubit example."""
+"""Public API and finite scopes."""
 
 from fractions import Fraction
 import unittest
@@ -6,7 +6,6 @@ import unittest
 import numpy as np
 from qiskit import QuantumCircuit
 
-from ghz_example import circuit, preparation, reset
 from pointltl import (
     TRUE, Always, And, At, Atom, Eventually, Next, Not, Or, Specification, Until,
     assert_at, evaluate, evaluate_all, extract, inject, observations, point, program_points,
@@ -155,25 +154,6 @@ class ProgramPointTests(unittest.TestCase):
         point(qc, "p")
         with self.assertRaises(ValueError):
             evaluate(qc, At("p", BIT))
-
-
-class PreparationTests(unittest.TestCase):
-    def test_threshold_changes_the_obligation(self):
-        qc = circuit(rounds=4, fault_round=4)
-        early = evaluate(qc, preparation(4, threshold=7 / 8)["prep"])
-        late = evaluate(qc, preparation(4, threshold=15 / 16)["prep"])
-        self.assertTrue(early.holds)
-        self.assertEqual(early.witness, "l3")
-        self.assertFalse(late.holds)
-        self.assertEqual(late.violation, "l4")
-
-    def test_reset_interval(self):
-        qc = circuit(schedule="version_1")
-        spec = reset()["reset"]
-        self.assertEqual(evaluate(qc, spec).violation, "r1")
-        self.assertTrue(evaluate(qc, spec, points=("l3", "r5")).holds)
-        selected = evaluate(qc, spec, points=("l3", "r2", "r4", "r5"))
-        self.assertEqual(selected.violation, "r2")
 
 
 if __name__ == "__main__":

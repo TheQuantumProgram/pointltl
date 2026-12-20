@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from numbers import Integral, Real
@@ -21,26 +22,40 @@ def _index(value):
     return int(value)
 
 
+def _pattern(bits):
+    if not isinstance(bits, Mapping) or any(v not in (0, 1) for v in bits.values()):
+        raise ValueError("A classical pattern must map bit indices to 0 or 1")
+    return tuple(sorted((_index(i), int(v)) for i, v in bits.items()))
+
+
 @dataclass(frozen=True, init=False)
 class Atom:
-    """Joint probability of matching classical bits and a local quantum effect."""
+    """Joint probability of a classical condition and a local quantum effect.
+
+    Use when for one bit pattern or when_any for a union of patterns.
+    A record matching several patterns contributes its probability once.
+    """
 
     name: str
     comparison: str
     threshold: float
-    when: tuple
+    when_any: tuple[tuple[tuple[int, int], ...], ...]
     qubits: tuple[int, ...]
     effect: tuple | None
 
-    def __init__(self, name, comparison, threshold, *, when=None, qubits=(), effect=None):
+    def __init__(self, name, comparison, threshold, *, when=None, when_any=None,
+                 qubits=(), effect=None):
         if comparison not in ("<", "<=", "=", ">=", ">"):
             raise ValueError("Use one of <, <=, =, >=, >")
         if not isinstance(threshold, Real) or not 0 <= threshold <= 1:
             raise ValueError("Probability threshold must lie in [0, 1]")
-        bits = {} if when is None else when
-        if not hasattr(bits, "items") or any(v not in (0, 1) for v in bits.values()):
-            raise ValueError("when must map classical bit indices to 0 or 1")
-        condition = tuple(sorted((_index(i), int(v)) for i, v in bits.items()))
+        if when_any is None:
+            when_any = ({} if when is None else when,)
+        elif when is not None:
+            raise ValueError("Supply either when or when_any")
+        if not isinstance(when_any, (tuple, list)) or not when_any:
+            raise ValueError("when_any requires a nonempty list or tuple of bit patterns")
+        patterns = tuple(sorted(set(map(_pattern, when_any))))
         wires = tuple(map(_index, qubits))
         if len(set(wires)) != len(wires) or bool(wires) != (effect is not None):
             raise ValueError("Provide an effect and its distinct qubits together")
@@ -58,9 +73,14 @@ class Atom:
         object.__setattr__(self, "name", _name(name))
         object.__setattr__(self, "comparison", comparison)
         object.__setattr__(self, "threshold", float(threshold))
-        object.__setattr__(self, "when", condition)
+        object.__setattr__(self, "when_any", patterns)
         object.__setattr__(self, "qubits", wires)
         object.__setattr__(self, "effect", effect)
+
+    @property
+    def when(self):
+        """The single bit pattern, or None for a disjunction."""
+        return self.when_any[0] if len(self.when_any) == 1 else None
 
     def holds(self, probability, atol):
         delta = probability - self.threshold

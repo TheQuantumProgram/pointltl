@@ -1,127 +1,109 @@
-"""Algorithm 1, Table 1 and Figure 3 using annotated Qiskit circuits.
+"""Four-qubit GHZ preparation, classical feedback and repeated measurement."""
 
-Run with `python ghz_example.py`. In Python, try changing the threshold in
-`preparation(4, threshold=15/16)` or the points supplied to `evaluate_all`.
-"""
+from numbers import Integral
 
 import numpy as np
-from qiskit import QuantumCircuit
+from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
 
 from pointltl import (
-    Always, And, At, Atom, Eventually, Next, Not, Specification, Until,
+    Always, And, At, Atom, Eventually, Next, Specification, Until,
     evaluate_all, inject, point,
 )
 
-# Qiskit's least significant qubit is the rightmost factor in |q1 q2 q3 q4 a>.
-q1, q2, q3, q4, a = 4, 3, 2, 1, 0
-SCHEDULES = {
-    "reference": ((q1, q2), (), (q3, q4), ()),
-    "version_1": ((q1,), (), (q2,), (q3, q4)),
-    "version_2": ((q1, q2), (q3,), (), (q4,)),
-}
+
+# Qiskit places qubit 0 at the right of the ket |q1 q2 q3 q4>.
+q1, q2, q3, q4 = 3, 2, 1, 0
+# The two classical registers start at zero. Only b controls the loop.
+m, b = 0, 1
 
 
-def circuit(rounds=3, fault_round=None, schedule="reference"):
-    """Unroll the bounded loop so each round has its own program point."""
-    if rounds < 1 or (fault_round is not None and not 1 <= fault_round <= rounds):
-        raise ValueError("Use at least one round and place any fault within the loop")
-    qc = QuantumCircuit(5, 1)
-    m = qc.clbits[0]
-    point(qc, "l0")
-    for j in range(1, rounds + 1):
-        with qc.if_test((m, 0)):
-            qc.h(a)
-            for q in (q1, q2, q3, q4):
-                qc.cx(a, q)
-            qc.h(a)
-            qc.measure(a, m)
-            with qc.if_test((m, 0)):
-                for q in (q2, q3, q4):
-                    qc.cx(q1, q)
-                qc.h(q1)
-            if j == fault_round:
-                # The outer guard excludes branches that succeeded earlier.
-                with qc.if_test((m, 1)):
-                    qc.z(q1)
-        point(qc, f"l{j}")
+def _prepare_and_correct():
+    qc = QuantumCircuit(QuantumRegister(4, "q"), ClassicalRegister(1, "m"),
+                        ClassicalRegister(1, "b"))
 
-    # lB also serves as r0. An idle layer still has its own program point.
-    for i, layer in enumerate(SCHEDULES[schedule], start=1):
-        for q in layer:
-            qc.z(q)
-        point(qc, f"r{i}")
-    with qc.if_test((m, 1)):
-        qc.x(a)
-    point(qc, "r5")
+    qc.h(q1)
+    qc.cx(q1, q2)
+    qc.cx(q2, q3)
+    qc.cx(q3, q4)
+    point(qc, "l1")
+
+    qc.measure(q1, m)
+    point(qc, "l2")
+    with qc.if_test((qc.clbits[m], 1)):
+        qc.x(q2)
+    point(qc, "l3")
     return qc
 
 
-# The probabilities in M and C measure errors. Each must be zero.
+def _round(qc):
+    # Use q4 as a quantum control before reading its value into b.
+    qc.h(q4)
+    qc.cx(q4, q2)
+    qc.cx(q4, q3)
+    qc.measure(q4, b)
+
+
+def unbounded_circuit():
+    """Construct the Qiskit program with a native loop until b is one."""
+    qc = _prepare_and_correct()
+    with qc.while_loop((qc.clbits[b], 0)):
+        _round(qc)
+    return qc
+
+
+def circuit(rounds=2):
+    """Unfold a finite number of rounds, retaining branches that already exited."""
+    if isinstance(rounds, bool) or not isinstance(rounds, Integral) or rounds < 1:
+        raise ValueError("rounds must be a positive integer")
+    qc = _prepare_and_correct()
+    for j in range(1, rounds + 1):
+        with qc.if_test((qc.clbits[b], 0)):
+            _round(qc)
+        point(qc, f"l{3+j}")
+    return qc
+
+
+# A checks agreement of all four Z outcomes. It is insensitive to the GHZ phase.
+A = Atom("A", "=", 1, qubits=(q4, q3, q2, q1), effect=np.diag([1] + [0]*14 + [1]))
 E0, E1 = np.diag([1, 0]), np.diag([0, 1])
-g_minus = (np.eye(16)[0] - np.eye(16)[-1]) / np.sqrt(2)
-P_minus = np.outer(g_minus, g_minus)
-M = And(
-    Atom("m0a1", "=", 0, when={0: 0}, qubits=(a,), effect=E1),
-    Atom("m1a0", "=", 0, when={0: 1}, qubits=(a,), effect=E0),
-)
-C = Atom("C", "=", 0, when={0: 1}, qubits=(q4, q3, q2, q1), effect=np.eye(16) - P_minus)
-D = And(M, C)
-Zero = Atom("Zero", "=", 1, qubits=(a,), effect=E0)
+B00 = Atom("B00", "=", 1/2, when={m: 0}, qubits=(q2,), effect=E0)
+B11 = Atom("B11", "=", 1/2, when={m: 1}, qubits=(q2,), effect=E1)
+B10 = Atom("B10", "=", 1/2, when={m: 1}, qubits=(q2,), effect=E0)
+R = Atom("R", "=", 1, qubits=(q2,), effect=E0)
+# C excludes both ways in which the measured bit b and qubit q2 can disagree.
+C01 = Atom("C01", "=", 0, when={b: 0}, qubits=(q2,), effect=E1)
+C10 = Atom("C10", "=", 0, when={b: 1}, qubits=(q2,), effect=E0)
+C = And(C01, C10)
+S = Atom("S", ">=", 3/4, when={b: 1})
 
 
-def preparation(rounds=3, threshold=7 / 8):
-    """Require reliable reports through the first round that meets S."""
-    S = Atom("S", ">=", threshold, when={0: 1})
-    end = f"l{rounds}"
-    scope = ("l0", end)
+def properties():
+    """The nine properties on the prefix ending at the second round."""
     return {
-        "rate": Specification(scope, Eventually(S)),
-        "anc": Specification(scope, Until(M, And(S, M))),
-        "prep": Specification(scope, Until(D, And(S, D))),
-        "endpoint": At(end, And(S, D)),
-        "throughout": Specification(scope, And(Eventually(S), Always(D))),
-    }
-
-
-def reset(rounds=3):
-    """Compare reliability, immediate reset and recovery before reset."""
-    scope = (f"l{rounds}", "r5")
-    recovery = Eventually(And(Not(D), Eventually(And(D, Eventually(Zero)))))
-    return {
-        "reset": Specification(scope, Until(D, Zero)),
-        "next": Specification(scope, And(D, Next(Zero))),
-        "recover": Specification(scope, recovery),
+        "@l1: A": At("l1", A),
+        "[l2,l3]: G B00": Specification(("l2", "l3"), Always(B00)),
+        "[l2,l3]: B11 AND X B10": Specification(("l2", "l3"), And(B11, Next(B10))),
+        "[l1,l3]: A U R": Specification(("l1", "l3"), Until(A, R)),
+        "[l3,l5]: G R": Specification(("l3", "l5"), Always(R)),
+        "[l3,l5]: G C": Specification(("l3", "l5"), Always(C)),
+        "[l3,l4]: F S": Specification(("l3", "l4"), Eventually(S)),
+        "[l3,l5]: F S": Specification(("l3", "l5"), Eventually(S)),
+        "[l3,l5]: R U S": Specification(("l3", "l5"), Until(R, S)),
     }
 
 
 def main():
-    print("Table 1    Preparation with a reporting threshold of 7/8")
-    print("B  Extra Z in round  Reported   Joint   Rate   Prep   Endpoint   Prep witness")
-    for rounds, fault in [(2, None), (3, None), (3, 2), (4, None), (4, 4)]:
-        qc = circuit(rounds, fault)
-        for spec in preparation(rounds).values():
-            inject(qc, spec)
-        rate, _, prep, endpoint, _ = evaluate_all(qc)
-        p = prep.probabilities[f"l{rounds}"]
-        joint = p["S"] - p["C"]  # Reported probability minus incorrect reports.
-        print(f"{rounds}  {fault or '-'!s:16}  {p['S']:8.4f}  {joint:6.4f}   "
-              f"{rate.holds!s:6} {prep.holds!s:6} {endpoint.holds!s:10} {prep.witness or '-'}")
-
-    print("\nFigure 3    Reliability until reset with l3 serving as r0")
-    print("Schedule     Points       Reset   Next    Recover   Reset violation")
-    for schedule in SCHEDULES:
-        qc = circuit(schedule=schedule)
-        for spec in reset().values():
-            inject(qc, spec)
-        for name, points in [
-            ("all", None),
-            ("endpoints", ("l3", "r5")),
-            ("with r2", ("l3", "r2", "r5")),
-            ("common", ("l3", "r2", "r4", "r5")),
-        ]:
-            reliable, immediate, recovery = evaluate_all(qc, points=points)
-            print(f"{schedule:12} {name:12} {reliable.holds!s:7} {immediate.holds!s:7} "
-                  f"{recovery.holds!s:9} {reliable.violation or '-'}")
+    qc = circuit(rounds=2)
+    checks = properties()
+    for prop in checks.values():
+        inject(qc, prop)
+    for label, result in zip(checks, evaluate_all(qc), strict=True):
+        detail = ""
+        if result.witness:
+            detail = f"  witness {result.witness}"
+        elif result.violation:
+            detail = f"  violation {result.violation}"
+        print(f"{label:24} {result.holds!s}{detail}")
 
 
 if __name__ == "__main__":
